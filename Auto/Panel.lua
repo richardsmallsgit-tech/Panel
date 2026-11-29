@@ -52396,6 +52396,9 @@ end)
 addcmd("lowgrav", {}, function(args, speaker)
     workspace.Gravity = 100
 end)
+addcmd("zrng", {}, function(args, speaker)
+workspace.mainMap.mapwalls:GetChildren()[29]:Destroy()
+end)
 addcmd("cutgrass", { "grassgui" }, function(args, speaker)
 	loadstring(game:HttpGet((function()
 		local t = {
