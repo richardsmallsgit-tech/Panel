@@ -48088,9 +48088,6 @@ end)
 addcmd("CustomDex", {"DexRe"}, function(args, speaker)
 loadstring(game:HttpGet("https://raw.githubusercontent.com/richardsmallsgit-tech/Panel/refs/heads/main/Auto/Dex-Remake.lua"))()
 end)
-addcmd("sharptools", {}, function(args, speaker)
-loadstring(game:HttpGet("https://raw.githubusercontent.com/richardsmallsgit-tech/Panel/refs/heads/main/Combat/Weapons.lua"))()
-end)
 addcmd("Env", {}, function(args, speaker)
 loadstring(game:HttpGet("https://raw.githubusercontent.com/richardsmallsgit-tech/Panel/refs/heads/main/Utilities/Env.lua"))()
 end)
@@ -48099,6 +48096,34 @@ addcmd("fuckyou", {}, function(args, speaker)
         game:GetService("GuiService"):SetGameplayPausedNotificationEnabled(false)
     end)
 end)
+addcmd("scpauto", {}, function(args, speaker)
+
+local v1 = game:GetService("ReplicatedStorage")
+local v2 = "AttackEvent"
+local v3 = 5
+local v4 = v1.Remotes:WaitForChild(v2)
+while true do
+	for v5 = 1, v3 do
+		v4:FireServer()
+	end
+	task.wait(0.3)
+end
+
+end)
+
+addcmd("scproll", {}, function(args, speaker)
+
+local v13 = game:GetService("ReplicatedStorage").Remotes.RandomWeapon
+local v22 = { 5, "RANDOM2" }
+while true do
+	for v3 = 1, 5 do
+		v13:InvokeServer(table.unpack(v22))
+	end
+	task.wait(0.1)
+end
+
+end)
+
 addcmd("ztycoon", {"ztyc"}, function(args, speaker)
     local Players = game:GetService("Players")
     local GunSettings = game:GetService("ReplicatedStorage").GunSettings
