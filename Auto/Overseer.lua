@@ -947,8 +947,33 @@
 		if type(replaceclosure) == "function" then return replaceclosure end
 		return nil
 	end
-	-- Unified patch engine. Every patch records its target kind and can be inspected,
-	-- edited, re-applied, frozen, or rolled back through the same API.
+	-- Unified patch engine. Patch writes are centralized so status checks,
+	-- conflict detection, rollback, and freezing all use the same target logic.
+	function TI:_patchRead(patch)
+		if not patch then return false, nil, "Missing patch" end
+		local ok, value = pcall(function()
+			if patch.IsInstancePatch and patch.Instance then
+				if patch.Kind == "instance_attribute" then
+					return patch.Instance:GetAttribute(patch.Attribute or patch.Key)
+				end
+				return patch.Instance[patch.Property or patch.Key]
+			elseif patch.IsLSPatch and patch.HookMethod == "setupvalue" then
+				local getv = getupvalue or (debug and debug.getupvalue)
+				assert(type(getv) == "function", "getupvalue is unavailable")
+				assert(patch.LSClosure and patch.LSUVIndex, "upvalue target is unavailable")
+				local a, b = getv(patch.LSClosure, patch.LSUVIndex)
+				return type(a) == "string" and b or a
+			elseif patch.HookMethod == "fenv" then
+				assert(type(patch.Table) == "table", "environment table is unavailable")
+				return rawget(patch.Table, patch.Key)
+			end
+			assert(type(patch.Table) == "table", "table target is unavailable")
+			return rawget(patch.Table, patch.Key)
+		end)
+		if not ok then return false, nil, tostring(value) end
+		return true, value
+	end
+
 	function TI:_patchWrite(patch, value)
 		if not patch then return false, "Missing patch" end
 		local ok, err = pcall(function()
@@ -961,9 +986,8 @@
 			elseif patch.IsLSPatch and patch.HookMethod == "setupvalue" then
 				local setupv = setupvalue or (debug and debug.setupvalue)
 				assert(type(setupv) == "function", "setupvalue is unavailable")
-				local idx = patch.LSUVIndex
-				assert(patch.LSClosure and idx, "upvalue target is unavailable")
-				setupv(patch.LSClosure, idx, value)
+				assert(patch.LSClosure and patch.LSUVIndex, "upvalue target is unavailable")
+				setupv(patch.LSClosure, patch.LSUVIndex, value)
 			elseif patch.HookMethod == "fenv" then
 				assert(type(patch.Table) == "table", "environment table is unavailable")
 				rawset(patch.Table, patch.Key, value)
@@ -974,64 +998,85 @@
 					local okRO, ro = pcall(isreadonly, patch.Table)
 					if okRO then wasReadonly = ro end
 				end
-				if setreadonly then pcall(setreadonly, patch.Table, false)
-				elseif make_writeable then pcall(make_writeable, patch.Table) end
-				rawset(patch.Table, patch.Key, value)
-				if setreadonly and wasReadonly ~= false then pcall(setreadonly, patch.Table, true) end
+
+				local changedReadonly = false
+				if type(setreadonly) == "function" and wasReadonly ~= false then
+					setreadonly(patch.Table, false)
+					changedReadonly = true
+				elseif type(make_writeable) == "function" and wasReadonly ~= false then
+					make_writeable(patch.Table)
+					changedReadonly = true
+				end
+
+				local writeOk, writeErr = pcall(rawset, patch.Table, patch.Key, value)
+
+				-- Restore the original protection state even if rawset fails.
+				if changedReadonly then
+					if type(setreadonly) == "function" then
+						pcall(setreadonly, patch.Table, wasReadonly ~= false)
+					elseif type(make_readonly) == "function" then
+						pcall(make_readonly, patch.Table)
+					end
+				end
+				if not writeOk then error(writeErr) end
 			end
 		end)
 		if not ok then return false, tostring(err) end
 		patch.LastWrite = tick()
 		patch.LastError = nil
+		patch.AppliedValue = value
 		return true
 	end
 
 	function TI:GetPatchStatus(patchId)
 		local p = self.State.ActivePatches[patchId]
 		if not p then return nil, "Patch not found" end
-		local current, readable = nil, false
-		local ok = pcall(function()
-			if p.IsInstancePatch and p.Instance then
-				if p.Kind == "instance_attribute" then current = p.Instance:GetAttribute(p.Attribute or p.Key) else current = p.Instance[p.Property or p.Key] end
-			elseif p.IsLSPatch and p.HookMethod == "setupvalue" then
-				local getv = getupvalue or (debug and debug.getupvalue)
-				if getv then
-					local a, b = getv(p.LSClosure, p.LSUVIndex or p.LSUVIndex)
-					current = type(a) == "string" and b or a
-				end
-			elseif type(p.Table) == "table" then current = rawget(p.Table, p.Key) end
-			readable = true
-		end)
-		if not ok then readable = false end
+		local readable, current, readError = self:_patchRead(p)
+		local expectedValue = p.AppliedValue
+		if expectedValue == nil then expectedValue = p.NewValue end
+		local matches = readable and current == expectedValue
 		local status = {
-			ID = p.ID, Key = p.Key, TargetType = p.IsInstancePatch and "Instance" or (p.IsLSPatch and "Closure" or "Table"),
+			ID = p.ID, Key = p.Key,
+			TargetType = p.TargetKind or (p.IsInstancePatch and "Instance" or (p.IsLSPatch and "Closure" or "Table")),
+			Strategy = p.WriteStrategy or "table_slot",
 			Frozen = p.Frozen == true, Active = p.Active ~= false, Readable = readable,
 			CurrentValue = current, OriginalValue = p.Original, NewValue = p.NewValue,
-			MatchesPatch = readable and current == p.NewValue, LastError = p.LastError,
+			MatchesPatch = matches, Conflict = readable and not matches,
+			LastError = p.LastError or readError,
 			Timestamp = p.Timestamp, LastWrite = p.LastWrite,
 		}
 		return status
 	end
 
 	function TI:CreatePatch(tbl, key, newValue, freeze)
-		if type(tbl) ~= "table" or key == nil then return false, "Target must be a table and key cannot be nil" end
+		if type(tbl) ~= "table" or key == nil then
+			return false, "Target must be a table and key cannot be nil"
+		end
 		local okRead, original = pcall(rawget, tbl, key)
 		if not okRead then return false, "Could not read original value" end
+
 		local patchId = self:_generateUID()
 		local hookMethod, hookOriginalRef = nil, nil
-		-- Only hook the function when a hook API exists. The table slot is still
-		-- patched explicitly, so rollback can restore both layers.
+		local hookFn = nil
+		-- A function hook and a table-slot replacement are distinct operations.
+		-- Keep the hook metadata separate so rollback can restore each layer.
 		if type(newValue) == "function" and type(original) == "function" then
-			local hookFn = _getHookAPI()
+			hookFn = _getHookAPI()
 			if hookFn then
 				local okHook, captured = pcall(hookFn, original, newValue)
-				if okHook then hookMethod, hookOriginalRef = "hookfunction", captured end
+				if okHook then
+					hookMethod, hookOriginalRef = "hookfunction", captured
+				end
 			end
 		end
+
 		local pathSnapshot = {}
 		for _, v in ipairs(self.State.PathStack or {}) do table.insert(pathSnapshot, v) end
 		local patch = {
 			ID = patchId, Table = tbl, Key = key, Original = original, NewValue = newValue,
+			AppliedValue = original, TargetKind = "Table", WriteStrategy = "table_slot",
+			HookedFunction = hookMethod and original or nil,
+			HookReplacement = hookMethod and newValue or nil,
 			Frozen = false, Type = type(newValue), Timestamp = tick(), Active = true,
 			Connection = nil, HookMethod = hookMethod, HookOriginalRef = hookOriginalRef,
 			PathStack = pathSnapshot, RootScriptPath = self.State.RootScriptPath,
@@ -1039,11 +1084,19 @@
 		}
 		local wrote, writeErr = self:_patchWrite(patch, newValue)
 		if not wrote then
-			if hookMethod == "hookfunction" and hookOriginalRef then pcall(_getHookAPI(), original, hookOriginalRef) end
+			if hookMethod == "hookfunction" and hookOriginalRef and hookFn then
+				pcall(hookFn, original, hookOriginalRef)
+			end
 			return false, writeErr
 		end
 		self.State.ActivePatches[patchId] = patch
-		if freeze then self:ToggleFreeze(patchId) end
+		if freeze then
+			local frozen, freezeErr = self:ToggleFreeze(patchId)
+			if not frozen then
+				self:RemovePatch(patchId)
+				return false, freezeErr
+			end
+		end
 		self:RefreshPatchList()
 		self:_showNotification((hookMethod and "Hooked + patched: " or "Patched: ") .. tostring(key), "success")
 		return patchId
@@ -1052,21 +1105,41 @@
 	function TI:EditPatch(patchId, newValue)
 		local p = self.State.ActivePatches[patchId]
 		if not p then return false, "Patch not found" end
+
 		local oldNew, oldType = p.NewValue, p.Type
-		if p.HookMethod == "hookfunction" and type(newValue) == "function" then
-			local hookFn = _getHookAPI()
+		local oldHookMethod, oldHookRef = p.HookMethod, p.HookOriginalRef
+		local oldHookReplacement = p.HookReplacement
+		local hookFn = oldHookMethod == "hookfunction" and _getHookAPI() or nil
+
+		-- Keep the function hook synchronized with the table slot. If a patch
+		-- changes from a function to a non-function, remove the old hook first.
+		if oldHookMethod == "hookfunction" then
 			if not hookFn then return false, "Hook API is unavailable" end
-			local hookOk, hookErr = pcall(hookFn, p.Original, newValue)
-			if not hookOk then return false, tostring(hookErr) end
+			local hookTarget = p.HookedFunction or p.Original
+			if type(newValue) == "function" then
+				local hookOk, hookErr = pcall(hookFn, hookTarget, newValue)
+				if not hookOk then return false, tostring(hookErr) end
+			else
+				local restoreOk, restoreErr = pcall(hookFn, hookTarget, oldHookRef)
+				if not restoreOk then return false, "Could not remove existing function hook: " .. tostring(restoreErr) end
+				p.HookMethod, p.HookOriginalRef, p.HookReplacement = nil, nil, nil
+			end
 		end
+
 		p.NewValue, p.Type = newValue, type(newValue)
+		if p.HookMethod == "hookfunction" then p.HookReplacement = newValue end
 		local ok, err = self:_patchWrite(p, newValue)
 		if not ok then
-			if p.HookMethod == "hookfunction" and type(oldNew) == "function" then local hookFn = _getHookAPI(); if hookFn then pcall(hookFn, p.Original, oldNew) end end
-			p.NewValue, p.Type, p.LastError = oldNew, oldType, err
+			-- Restore the previous hook and patch metadata if the slot write fails.
+			if oldHookMethod == "hookfunction" and hookFn then
+				pcall(hookFn, p.HookedFunction or p.Original, oldHookReplacement or oldHookRef)
+			end
+			p.NewValue, p.Type = oldNew, oldType
+			p.HookMethod, p.HookOriginalRef, p.HookReplacement = oldHookMethod, oldHookRef, oldHookReplacement
+			p.LastError = err
 			return false, err
 		end
-		if p.Frozen and not p.Connection then self:ToggleFreeze(patchId) end
+
 		self:RefreshPatchList()
 		self:_showNotification("Patch updated: " .. tostring(p.Key), "success")
 		return true
@@ -1084,24 +1157,53 @@
 	function TI:RemovePatch(patchId)
 		local patch = self.State.ActivePatches[patchId]
 		if not patch then return false, "Patch not found" end
-		if patch.Connection then pcall(function() patch.Connection:Disconnect() end); patch.Connection = nil end
-		local ok, err = true, nil
+
+		-- Do not overwrite a value another system changed after our patch.
+		local readable, current, readErr = self:_patchRead(patch)
+		if not readable then
+			patch.LastError = "Rollback could not inspect target: " .. tostring(readErr)
+			self:RefreshPatchList()
+			return false, patch.LastError
+		end
+		local expectedValue = patch.AppliedValue
+		if expectedValue == nil then expectedValue = patch.NewValue end
+		if current ~= expectedValue then
+			patch.LastError = "Rollback conflict: target changed outside Overseer; current value was left untouched"
+			self:RefreshPatchList()
+			self:_showNotification(patch.LastError, "warning")
+			return false, patch.LastError
+		end
+
+		if patch.Connection then
+			pcall(function() patch.Connection:Disconnect() end)
+			patch.Connection = nil
+		end
+
 		if patch.HookMethod == "hookfunction" and patch.HookOriginalRef then
 			local hookFn = _getHookAPI()
-			if hookFn then
-				local hookOk, hookErr = pcall(hookFn, patch.Original, patch.HookOriginalRef)
-				if not hookOk then ok, err = false, tostring(hookErr) end
+			if not hookFn then
+				patch.LastError = "Rollback failed: hook API is unavailable"
+				self:RefreshPatchList()
+				return false, patch.LastError
+			end
+			local hookOk, hookErr = pcall(hookFn, patch.HookedFunction or patch.Original, patch.HookOriginalRef)
+			if not hookOk then
+				patch.LastError = "Rollback failed to restore function hook: " .. tostring(hookErr)
+				self:RefreshPatchList()
+				return false, patch.LastError
 			end
 		end
+
 		local restored, restoreErr = self:_patchWrite(patch, patch.Original)
-		if not restored then ok, err = false, restoreErr end
-		if not ok then
-			patch.LastError = "Rollback failed: " .. tostring(err)
+		if not restored then
+			patch.LastError = "Rollback failed: " .. tostring(restoreErr)
 			self:RefreshPatchList()
 			self:_showNotification(patch.LastError, "error")
 			return false, patch.LastError
 		end
+
 		patch.Active = false
+		patch.Frozen = false
 		self.State.ActivePatches[patchId] = nil
 		self.State.FreezeList[patchId] = nil
 		self.State.SelectedPatches[patchId] = nil
@@ -1124,17 +1226,24 @@
 	function TI:ToggleFreeze(patchId)
 		local patch = self.State.ActivePatches[patchId]
 		if not patch then return false, "Patch not found" end
-		patch.Frozen = not patch.Frozen
 		if patch.Frozen then
 			if patch.Connection then pcall(function() patch.Connection:Disconnect() end) end
-			patch.Connection = RunService.Heartbeat:Connect(function()
-				local ok, err = self:_patchWrite(patch, patch.NewValue)
-				if not ok then patch.LastError = err end
-			end)
-			self.State.FreezeList[patchId] = patch
-		else
-			if patch.Connection then pcall(function() patch.Connection:Disconnect() end); patch.Connection = nil end
+			patch.Connection = nil
+			patch.Frozen = false
 			self.State.FreezeList[patchId] = nil
+		else
+			local ok, connection = pcall(function()
+				return RunService.Heartbeat:Connect(function()
+					local wrote, writeErr = self:_patchWrite(patch, patch.NewValue)
+					if not wrote then patch.LastError = writeErr end
+				end)
+			end)
+			if not ok or not connection then
+				return false, "Could not start freeze monitor: " .. tostring(connection)
+			end
+			patch.Connection = connection
+			patch.Frozen = true
+			self.State.FreezeList[patchId] = patch
 		end
 		self:RefreshPatchList()
 		return true
@@ -3394,6 +3503,9 @@
 			Key = key,
 			Original = original,
 			NewValue = newValue,
+			AppliedValue = newValue,
+			TargetKind = "Instance",
+			WriteStrategy = kind,
 			Frozen = freeze == true,
 			Active = true,
 			Connection = nil,
@@ -4212,6 +4324,9 @@
 			Key = uvName or ("upv[" .. uvIndex .. "]"),
 			Original = closure.upvalues[uvIndex],
 			NewValue = newValue,
+			AppliedValue = newValue,
+			TargetKind = "Closure",
+			WriteStrategy = "upvalue",
 			Frozen = false,
 			Type = type(newValue),
 			Timestamp = tick(),
@@ -4249,6 +4364,9 @@
 			Key = key,
 			Original = original,
 			NewValue = newValue,
+			AppliedValue = newValue,
+			TargetKind = "Closure",
+			WriteStrategy = "environment_key",
 			Frozen = false,
 			Type = type(newValue),
 			Timestamp = tick(),
