@@ -8903,66 +8903,121 @@ function TI:OpenEnvironmentExplorer()
 				labBtn.ZIndex = 804
 				labBtn.BackgroundColor3 = Color3.fromRGB(75, 85, 45)
 			end
-			if vt == "function" or vt == "table" then
-				local rebuildBtn = self:_createButton(
+			if vt == "function" then
+				local inspectBtn = self:_createButton(
 					row,
-					vt == "function" and "Wrap" or "Rebuild",
+					"Inspect",
 					UDim2.fromOffset(42, 20),
 					UDim2.new(1, -102, 0, 5),
 					function()
-						if not entryExpr then
-							self:_showNotification("No stable live path for this snapshot entry", "warning")
-							return
-						end
 						if redact and self:_envSensitiveKey(entry.ks) then
 							self:_showNotification("Sensitive key is redacted", "warning")
 							return
 						end
-						local snippet
-						if vt == "function" then
-							snippet = table.concat({
-								"-- Overseer wrapper reconstruction. This does NOT recover native/C source.",
-								"-- The wrapper delegates to the original function and preserves its arguments/returns.",
-								"local _native = assert(" .. entryExpr .. ', "Function unavailable")',
-								'assert(type(_native) == "function", "ENV value is not a function")',
-								"local rebuilt = function(...) return _native(...) end",
-								"return rebuilt",
-							}, "\n")
-						else
-							snippet = table.concat({
-								"-- Overseer table reconstruction. Function bodies remain native; this wraps them.",
-								"-- Nested tables, cycles, and shared table references are preserved.",
-								"local _original = assert(" .. entryExpr .. ', "Table unavailable")',
-								'assert(type(_original) == "table", "ENV value is not a table")',
-								"local _seen, _wrapped = {}, {}",
-								"local function rebuild(value)",
-								'    if type(value) == "function" then',
-								"        if _wrapped[value] then return _wrapped[value] end",
-								"        local native = value",
-								"        local wrapper = function(...) return native(...) end",
-								"        _wrapped[value] = wrapper",
-								"        return wrapper",
-								"    end",
-								'    if type(value) ~= "table" then return value end',
-								"    if _seen[value] then return _seen[value] end",
-								"    local copy = {}",
-								"    _seen[value] = copy",
-								"    for key, item in pairs(value) do copy[key] = rebuild(item) end",
-								"    local ok, mt = pcall(getmetatable, value)",
-								'    if ok and type(mt) == "table" then pcall(setmetatable, copy, rebuild(mt)) end',
-								"    return copy",
-								"end",
-								"local rebuilt = rebuild(_original)",
-								"return rebuilt",
-							}, "\n")
+
+						local report = {
+							"FUNCTION INSPECTION",
+							"KEY: " .. entry.ks,
+							"PATH: " .. (entryExpr or "<snapshot entry; no live path>"),
+							"TYPE: function",
+						}
+						local function addInfo(label, value)
+							table.insert(report, label .. ": " .. tostring(value))
 						end
-						self:_envCopyToClipboard(snippet)
+
+						if type(debug) == "table" and type(debug.getinfo) == "function" then
+							local ok, info = pcall(debug.getinfo, entry.v)
+							if ok and type(info) == "table" then
+								addInfo("SOURCE", info.source or info.short_src or "?")
+								addInfo("LINE DEFINED", info.linedefined or "?")
+								addInfo("LAST LINE", info.lastlinedefined or "?")
+								addInfo("PARAMETERS", info.nparams or "?")
+								addInfo("VARARG", info.isvararg == true)
+								addInfo("FUNCTION KIND", info.what or "?")
+							else
+								addInfo("DEBUG INFO", "unavailable")
+							end
+						else
+							addInfo("DEBUG INFO", "debug.getinfo unavailable")
+						end
+
+						local upvalueReader = type(debug) == "table" and debug.getupvalue or nil
+						local upvalueCount = 0
+						if type(upvalueReader) == "function" then
+							for index = 1, 128 do
+								local ok, name = pcall(function()
+									local upName = upvalueReader(entry.v, index)
+									return upName
+								end)
+								if not ok or name == nil then
+									break
+								end
+								upvalueCount += 1
+								table.insert(report, string.format("UPVALUE %d: %s", index, tostring(name)))
+							end
+							addInfo("UPVALUES", upvalueCount .. " names (values not dumped)")
+						else
+							addInfo("UPVALUES", "debug.getupvalue unavailable")
+						end
+
+						local constantReader = rawget(_G, "getconstants")
+						if type(constantReader) ~= "function" and type(getgenv) == "function" then
+							local ok, env = pcall(getgenv)
+							if ok and type(env) == "table" then
+								constantReader = rawget(env, "getconstants")
+							end
+						end
+						if type(constantReader) == "function" then
+							local ok, constants = pcall(constantReader, entry.v)
+							if ok and type(constants) == "table" then
+								local constantCount = 0
+								for _ in pairs(constants) do
+									constantCount += 1
+								end
+								addInfo("CONSTANTS", constantCount .. " (values intentionally not dumped)")
+							else
+								addInfo("CONSTANTS", "reader failed")
+							end
+						else
+							addInfo("CONSTANTS", "getconstants unavailable")
+						end
+
+						self:_envCopyToClipboard(table.concat(report, "\n"))
 					end
 				)
-				rebuildBtn.TextSize = 7
-				rebuildBtn.ZIndex = 804
-				rebuildBtn.BackgroundColor3 = Color3.fromRGB(65, 65, 95)
+				inspectBtn.TextSize = 7
+				inspectBtn.ZIndex = 804
+				inspectBtn.BackgroundColor3 = Color3.fromRGB(65, 75, 95)
+			elseif vt == "table" then
+				local exportBtn = self:_createButton(
+					row,
+					"Preview",
+					UDim2.fromOffset(42, 20),
+					UDim2.new(1, -102, 0, 5),
+					function()
+						if redact and self:_envSensitiveKey(entry.ks) then
+							self:_showNotification("Sensitive key is redacted", "warning")
+							return
+						end
+						local ok, encoded = pcall(function()
+							return self:_serializeRawValue(entry.v, 0, {})
+						end)
+						if not ok or type(encoded) ~= "string" then
+							self:_showNotification("Table preview failed", "error")
+							return
+						end
+						self:_envCopyToClipboard(
+							"-- Partial table preview. Deep nesting, large tables, cycles, and unsupported values may be omitted.\n"
+								.. "return "
+								.. encoded
+						)
+					end
+				)
+				exportBtn.TextSize = 7
+				exportBtn.ZIndex = 804
+				exportBtn.BackgroundColor3 = Color3.fromRGB(65, 65, 95)
 			end
+
 			if vt == "string" or vt == "number" or vt == "boolean" or entry.v == nil then
 				local patchBtn = self:_createButton(
 					row,
