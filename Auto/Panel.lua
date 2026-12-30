@@ -3106,7 +3106,7 @@ local function espColorEqual(a, b)
         and math.abs(a.B - b.B) < 0.004
 end
 
-function ESP:_getLocalRoot()
+function ESP2:_getLocalRoot()
     local character = LocalPlayer.Character
     if not character then
         return nil
@@ -3115,7 +3115,7 @@ function ESP:_getLocalRoot()
     return character:FindFirstChild("HumanoidRootPart")
 end
 
-function ESP:_resolveColor(player, distance)
+function ESP2:_resolveColor(player, distance)
     local mode = self.Config.ColorMode
 
     if mode == "custom" then
@@ -3139,7 +3139,7 @@ function ESP:_resolveColor(player, distance)
     end
 end
 
-function ESP:_updateColors()
+function ESP2:_updateColors()
     for player, data in pairs(self.State.TrackedPlayers) do
         if data and data.Highlight and data.Highlight.Parent then
             local root = self:_getLocalRoot()
@@ -3161,12 +3161,12 @@ function ESP:_updateColors()
     end
 end
 
-function ESP:_isEnabledFor(player)
+function ESP2:_isEnabledFor(player)
     return self.State.PlayersEnabled
         or self.State.ExplicitPlayers[player] == true
 end
 
-function ESP:_removeVisuals(player)
+function ESP2:_removeVisuals(player)
     local data = self.State.TrackedPlayers[player]
 
     if not data then
@@ -3181,7 +3181,7 @@ function ESP:_removeVisuals(player)
     self.State.TrackedPlayers[player] = nil
 end
 
-function ESP:_waitForCharacterPart(character, name)
+function ESP2:_waitForCharacterPart(character, name)
     for attempt = 1, self.Config.CharLoadRetries do
         if not character or not character.Parent then
             return nil
@@ -3204,7 +3204,7 @@ function ESP:_waitForCharacterPart(character, name)
     return nil
 end
 
-function ESP:_createVisuals(player, character)
+function ESP2:_createVisuals(player, character)
     if player == LocalPlayer then
         return
     end
@@ -3356,7 +3356,7 @@ function ESP:_createVisuals(player, character)
     self:_updatePlayer(player, data, true)
 end
 
-function ESP:_updatePlayer(player, data, force)
+function ESP2:_updatePlayer(player, data, force)
     if not data or data.Destroyed then
         return
     end
@@ -3455,7 +3455,7 @@ function ESP:_updatePlayer(player, data, force)
     end
 end
 
-function ESP:_createPlayer(player)
+function ESP2:_createPlayer(player)
     if player == LocalPlayer then
         return
     end
@@ -3484,7 +3484,7 @@ function ESP:_createPlayer(player)
     end
 end
 
-function ESP:_removePlayer(player)
+function ESP2:_removePlayer(player)
     self:_removeVisuals(player)
 
     local connectionName = "CharAdded_" .. player.UserId
@@ -3496,7 +3496,7 @@ function ESP:_removePlayer(player)
     end
 end
 
-function ESP:_startUpdater()
+function ESP2:_startUpdater()
     if self.State.Connections.Updater then
         return
     end
@@ -3521,7 +3521,7 @@ function ESP:_startUpdater()
         end)
 end
 
-function ESP:_stopUpdater()
+function ESP2:_stopUpdater()
     local updater = self.State.Connections.Updater
 
     if updater then
@@ -3530,7 +3530,7 @@ function ESP:_stopUpdater()
     end
 end
 
-function ESP:_cleanup()
+function ESP2:_cleanup()
     for player in pairs(self.State.TrackedPlayers) do
         self:_removePlayer(player)
     end
@@ -3547,7 +3547,7 @@ function ESP:_cleanup()
         setmetatable({}, { __mode = "k" })
 end
 
-function ESP:Toggle(argument)
+function ESP2:Toggle(argument)
     argument = tostring(argument or "players"):lower()
 
     if argument == "players"
@@ -3603,7 +3603,7 @@ function ESP:Toggle(argument)
     end
 end
 
-function ESP:SetColor(args)
+function ESP2:SetColor(args)
     local mode = args[1] and args[1]:lower()
 
     if not mode then
