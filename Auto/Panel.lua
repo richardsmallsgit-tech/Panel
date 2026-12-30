@@ -1626,7 +1626,7 @@ function Modules.CommandList:PopulateUnifiedPage(scroll, page)
 			return ok and result ~= nil and result or (fallback or "Unavailable")
 		end
 		local heading = row(36)
-		label(heading, "GAME INFORMATION  |  READ ONLY", 8)
+		label(heading, "shitty game", 8)
 		local placeName = safe(function()
 			return game.Name
 		end)
@@ -1643,7 +1643,7 @@ function Modules.CommandList:PopulateUnifiedPage(scroll, page)
 		info("Place ID", game.PlaceId)
 		info("Universe ID", game.GameId)
 		info("Creator", creator)
-		info("Job / Server ID", game.JobId ~= "" and game.JobId or "Studio / Unavailable")
+		info("Job / Server ID", game.JobId ~= "" and game.JobId or "Studio / nigga we dont use studio")
 		info("Server players", tostring(#Players:GetPlayers()) .. " / " .. tostring(Players.MaxPlayers))
 		info("Private server ID", game.PrivateServerId ~= "" and game.PrivateServerId or "Public server")
 		info("Private server owner", game.PrivateServerOwnerId)
@@ -1906,7 +1906,7 @@ function Modules.CommandList:Populate()
 			execute.TextColor3 = Color3.fromRGB(255, 255, 255)
 			execute.Font = Enum.Font.GothamMedium
 			execute.TextSize = 12
-			execute.Text = "Execute"
+			execute.Text = "run"
 			execute.Parent = actionRow
 			Instance.new("UICorner", execute).CornerRadius = UDim.new(0, 4)
 			local function runListedCommand()
@@ -3042,6 +3042,645 @@ zukacmd({
 }, function(args)
 	Modules.ESP:SetColor(args)
 end)
+
+
+
+
+ Modules.NEW_ESP = {
+    State = {
+        PlayersEnabled = false,
+        Connections = {},
+        TrackedPlayers = setmetatable({}, { __mode = "k" }),
+        ExplicitPlayers = setmetatable({}, { __mode = "k" }),
+    },
+
+    Config = {
+        ColorMode = "team",
+
+        CustomFillColor = Color3.fromRGB(255, 50, 50),
+        CustomOutlineColor = Color3.fromRGB(255, 255, 255),
+
+        FillTransparency = 0.82,
+        OutlineTransparency = 0.15,
+
+        DistanceClose = 100,
+        DistanceMid = 500,
+        MaxDistance = 100000,
+
+        UpdateRate = 0.05,
+        CharLoadTimeout = 10,
+        CharLoadRetries = 3,
+
+        ShowHealth = true,
+        ShowDistance = true,
+        ShowTeam = true,
+        ShowHealthPercentage = true,
+
+        BillboardWidth = 210,
+        BillboardHeight = 65,
+        BillboardOffset = Vector3.new(0, 3.2, 0),
+    },
+}
+
+local ESP2 =  Modules.NEW_ESP
+
+local function espDisconnect(connection)
+    if connection then
+        pcall(function()
+            connection:Disconnect()
+        end)
+    end
+end
+
+local function espDestroy(instance)
+    if instance then
+        pcall(function()
+            instance:Destroy()
+        end)
+    end
+end
+
+local function espColorEqual(a, b)
+    return math.abs(a.R - b.R) < 0.004
+        and math.abs(a.G - b.G) < 0.004
+        and math.abs(a.B - b.B) < 0.004
+end
+
+function ESP:_getLocalRoot()
+    local character = LocalPlayer.Character
+    if not character then
+        return nil
+    end
+
+    return character:FindFirstChild("HumanoidRootPart")
+end
+
+function ESP:_resolveColor(player, distance)
+    local mode = self.Config.ColorMode
+
+    if mode == "custom" then
+        return self.Config.CustomFillColor
+
+    elseif mode == "distance" then
+        if distance <= self.Config.DistanceClose then
+            return Color3.fromRGB(0, 255, 100)
+        elseif distance <= self.Config.DistanceMid then
+            return Color3.fromRGB(255, 190, 0)
+        else
+            return Color3.fromRGB(255, 65, 65)
+        end
+
+    else
+        if player.TeamColor then
+            return player.TeamColor.Color
+        end
+
+        return Color3.fromRGB(255, 65, 65)
+    end
+end
+
+function ESP:_updateColors()
+    for player, data in pairs(self.State.TrackedPlayers) do
+        if data and data.Highlight and data.Highlight.Parent then
+            local root = self:_getLocalRoot()
+            local distance = 0
+
+            if root and data.HRP and data.HRP.Parent then
+                distance = (data.HRP.Position - root.Position).Magnitude
+            end
+
+            local color = self:_resolveColor(player, distance)
+
+            data.Highlight.FillColor = color
+            data.Highlight.OutlineColor = self.Config.CustomOutlineColor
+
+            if data.SubLabel then
+                data.SubLabel.TextColor3 = color
+            end
+        end
+    end
+end
+
+function ESP:_isEnabledFor(player)
+    return self.State.PlayersEnabled
+        or self.State.ExplicitPlayers[player] == true
+end
+
+function ESP:_removeVisuals(player)
+    local data = self.State.TrackedPlayers[player]
+
+    if not data then
+        return
+    end
+
+    data.Destroyed = true
+
+    espDestroy(data.Highlight)
+    espDestroy(data.Billboard)
+
+    self.State.TrackedPlayers[player] = nil
+end
+
+function ESP:_waitForCharacterPart(character, name)
+    for attempt = 1, self.Config.CharLoadRetries do
+        if not character or not character.Parent then
+            return nil
+        end
+
+        local part = character:WaitForChild(
+            name,
+            self.Config.CharLoadTimeout
+        )
+
+        if part then
+            return part
+        end
+
+        if attempt < self.Config.CharLoadRetries then
+            task.wait(0.3)
+        end
+    end
+
+    return nil
+end
+
+function ESP:_createVisuals(player, character)
+    if player == LocalPlayer then
+        return
+    end
+
+    if not self:_isEnabledFor(player) then
+        return
+    end
+
+    self:_removeVisuals(player)
+
+    local head = self:_waitForCharacterPart(character, "Head")
+    local humanoid = self:_waitForCharacterPart(character, "Humanoid")
+    local root = self:_waitForCharacterPart(character, "HumanoidRootPart")
+
+    if not head or not humanoid or not root then
+        return
+    end
+
+    if not character.Parent or not self:_isEnabledFor(player) then
+        return
+    end
+
+    if player.Character ~= character then
+        return
+    end
+
+    local localRoot = self:_getLocalRoot()
+
+    local distance = localRoot
+        and (root.Position - localRoot.Position).Magnitude
+        or 0
+
+    local color = self:_resolveColor(player, distance)
+
+    local highlight = Instance.new("Highlight")
+    highlight.Name = "v_ESP_Highlight"
+    highlight.Adornee = character
+    highlight.FillColor = color
+    highlight.OutlineColor = self.Config.CustomOutlineColor
+    highlight.FillTransparency = self.Config.FillTransparency
+    highlight.OutlineTransparency = self.Config.OutlineTransparency
+    highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    highlight.Parent = character
+
+    local billboard = Instance.new("BillboardGui")
+    billboard.Name = "v_ESP_Billboard"
+    billboard.Adornee = head
+    billboard.AlwaysOnTop = true
+    billboard.LightInfluence = 0
+    billboard.Size = UDim2.fromOffset(
+        self.Config.BillboardWidth,
+        self.Config.BillboardHeight
+    )
+    billboard.StudsOffset = self.Config.BillboardOffset
+    billboard.MaxDistance = self.Config.MaxDistance
+    billboard.Parent = head
+
+    local container = Instance.new("Frame")
+    container.Name = "Container"
+    container.Size = UDim2.fromScale(1, 1)
+    container.BackgroundTransparency = 1
+    container.Parent = billboard
+
+    local healthBackground = Instance.new("Frame")
+    healthBackground.Name = "HealthBackground"
+    healthBackground.Size = UDim2.fromOffset(5, 42)
+    healthBackground.Position = UDim2.new(0, 12, 0, 11)
+    healthBackground.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+    healthBackground.BorderSizePixel = 0
+    healthBackground.Visible = self.Config.ShowHealth
+    healthBackground.Parent = container
+
+    local healthFill = Instance.new("Frame")
+    healthFill.Name = "HealthFill"
+    healthFill.AnchorPoint = Vector2.new(0, 1)
+    healthFill.Position = UDim2.fromScale(0, 1)
+    healthFill.Size = UDim2.fromScale(1, 1)
+    healthFill.BackgroundColor3 = Color3.fromRGB(0, 255, 120)
+    healthFill.BorderSizePixel = 0
+    healthFill.Parent = healthBackground
+
+    local healthCorner = Instance.new("UICorner")
+    healthCorner.CornerRadius = UDim.new(0, 2)
+    healthCorner.Parent = healthBackground
+
+    local fillCorner = Instance.new("UICorner")
+    fillCorner.CornerRadius = UDim.new(0, 2)
+    fillCorner.Parent = healthFill
+
+    local nameLabel = Instance.new("TextLabel")
+    nameLabel.Name = "PlayerName"
+    nameLabel.Size = UDim2.new(1, -45, 0, 23)
+    nameLabel.Position = UDim2.fromOffset(24, 7)
+    nameLabel.BackgroundTransparency = 1
+    nameLabel.Font = Enum.Font.BuilderSansBold
+    nameLabel.TextSize = 14
+    nameLabel.TextColor3 = Color3.new(1, 1, 1)
+    nameLabel.TextStrokeTransparency = 0.25
+    nameLabel.TextXAlignment = Enum.TextXAlignment.Left
+    nameLabel.Text = player.DisplayName
+    nameLabel.Parent = container
+
+    local infoLabel = Instance.new("TextLabel")
+    infoLabel.Name = "PlayerInfo"
+    infoLabel.Size = UDim2.new(1, -45, 0, 20)
+    infoLabel.Position = UDim2.fromOffset(24, 30)
+    infoLabel.BackgroundTransparency = 1
+    infoLabel.Font = Enum.Font.BuilderSansMedium
+    infoLabel.TextSize = 11
+    infoLabel.TextColor3 = color
+    infoLabel.TextStrokeTransparency = 0.4
+    infoLabel.TextXAlignment = Enum.TextXAlignment.Left
+    infoLabel.Text = "LOADING"
+    infoLabel.Parent = container
+
+    local healthLabel = Instance.new("TextLabel")
+    healthLabel.Name = "HealthPercentage"
+    healthLabel.Size = UDim2.fromOffset(40, 16)
+    healthLabel.Position = UDim2.new(1, -42, 0, 11)
+    healthLabel.BackgroundTransparency = 1
+    healthLabel.Font = Enum.Font.BuilderSansBold
+    healthLabel.TextSize = 10
+    healthLabel.TextColor3 = Color3.new(1, 1, 1)
+    healthLabel.TextStrokeTransparency = 0.4
+    healthLabel.TextXAlignment = Enum.TextXAlignment.Right
+    healthLabel.Visible = self.Config.ShowHealthPercentage
+    healthLabel.Parent = container
+
+    local data = {
+        Character = character,
+        HRP = root,
+        Humanoid = humanoid,
+
+        Highlight = highlight,
+        Billboard = billboard,
+
+        HealthFill = healthFill,
+        HealthLabel = healthLabel,
+        NameLabel = nameLabel,
+        SubLabel = infoLabel,
+
+        Destroyed = false,
+    }
+
+    self.State.TrackedPlayers[player] = data
+
+    nameLabel.Text = player.DisplayName
+
+    self:_updatePlayer(player, data, true)
+end
+
+function ESP:_updatePlayer(player, data, force)
+    if not data or data.Destroyed then
+        return
+    end
+
+    local root = data.HRP
+    local humanoid = data.Humanoid
+
+    if not root or not root.Parent then
+        self:_removeVisuals(player)
+        return
+    end
+
+    if not humanoid or not humanoid.Parent then
+        self:_removeVisuals(player)
+        return
+    end
+
+    local localRoot = self:_getLocalRoot()
+
+    if not localRoot then
+        data.Billboard.Enabled = false
+        return
+    end
+
+    local distance = (root.Position - localRoot.Position).Magnitude
+
+    local withinRange = distance <= self.Config.MaxDistance
+
+    data.Billboard.Enabled = withinRange
+
+    if not withinRange then
+        return
+    end
+
+    local maxHealth = humanoid.MaxHealth
+    local health = humanoid.Health
+
+    local percentage = maxHealth > 0
+        and math.clamp(health / maxHealth, 0, 1)
+        or 0
+
+    if self.Config.ShowHealth then
+        data.HealthFill.Size = UDim2.fromScale(1, percentage)
+
+        data.HealthFill.BackgroundColor3 = Color3.fromHSV(
+            percentage * 0.35,
+            0.9,
+            1
+        )
+    end
+
+    if self.Config.ShowHealthPercentage then
+        data.HealthLabel.Text = string.format(
+            "%d%%",
+            math.floor(percentage * 100 + 0.5)
+        )
+    end
+
+    if self.Config.ShowDistance then
+        local distanceText
+
+        if distance >= 1000 then
+            distanceText = string.format("%.1fk", distance / 1000)
+        else
+            distanceText = string.format("%dm", math.floor(distance))
+        end
+
+        local teamName = "NEUTRAL"
+
+        if self.Config.ShowTeam and player.Team then
+            teamName = player.Team.Name:upper()
+        end
+
+        if not self.Config.ShowTeam then
+            teamName = ""
+        end
+
+        data.SubLabel.Text = teamName ~= ""
+            and (teamName .. " | " .. distanceText)
+            or distanceText
+
+    elseif self.Config.ShowTeam and player.Team then
+        data.SubLabel.Text = player.Team.Name:upper()
+    else
+        data.SubLabel.Text = ""
+    end
+
+    local color = self:_resolveColor(player, distance)
+
+    if not espColorEqual(data.Highlight.FillColor, color) then
+        data.Highlight.FillColor = color
+    end
+
+    if not espColorEqual(data.SubLabel.TextColor3, color) then
+        data.SubLabel.TextColor3 = color
+    end
+end
+
+function ESP:_createPlayer(player)
+    if player == LocalPlayer then
+        return
+    end
+
+    local connectionName = "CharAdded_" .. player.UserId
+
+    if not self.State.Connections[connectionName] then
+        self.State.Connections[connectionName] =
+            player.CharacterAdded:Connect(function(character)
+                if not self:_isEnabledFor(player) then
+                    return
+                end
+
+                self:_removeVisuals(player)
+
+                task.spawn(function()
+                    self:_createVisuals(player, character)
+                end)
+            end)
+    end
+
+    if player.Character then
+        task.spawn(function()
+            self:_createVisuals(player, player.Character)
+        end)
+    end
+end
+
+function ESP:_removePlayer(player)
+    self:_removeVisuals(player)
+
+    local connectionName = "CharAdded_" .. player.UserId
+    local connection = self.State.Connections[connectionName]
+
+    if connection then
+        espDisconnect(connection)
+        self.State.Connections[connectionName] = nil
+    end
+end
+
+function ESP:_startUpdater()
+    if self.State.Connections.Updater then
+        return
+    end
+
+    local elapsed = 0
+
+    self.State.Connections.Updater =
+        game:GetService("RunService").Heartbeat:Connect(function(dt)
+            elapsed = elapsed + dt
+
+            if elapsed < self.Config.UpdateRate then
+                return
+            end
+
+            elapsed = 0
+
+            for player, data in pairs(self.State.TrackedPlayers) do
+                if data then
+                    self:_updatePlayer(player, data)
+                end
+            end
+        end)
+end
+
+function ESP:_stopUpdater()
+    local updater = self.State.Connections.Updater
+
+    if updater then
+        espDisconnect(updater)
+        self.State.Connections.Updater = nil
+    end
+end
+
+function ESP:_cleanup()
+    for player in pairs(self.State.TrackedPlayers) do
+        self:_removePlayer(player)
+    end
+
+    for name, connection in pairs(self.State.Connections) do
+        espDisconnect(connection)
+        self.State.Connections[name] = nil
+    end
+
+    self.State.TrackedPlayers =
+        setmetatable({}, { __mode = "k" })
+
+    self.State.ExplicitPlayers =
+        setmetatable({}, { __mode = "k" })
+end
+
+function ESP:Toggle(argument)
+    argument = tostring(argument or "players"):lower()
+
+    if argument == "players"
+        or argument == "p"
+        or argument == "all"
+    then
+        self.State.PlayersEnabled = not self.State.PlayersEnabled
+
+        if self.State.PlayersEnabled then
+            self.State.Connections.MainAdded =
+                Players.PlayerAdded:Connect(function(player)
+                    self:_createPlayer(player)
+                end)
+
+            self.State.Connections.MainRemoving =
+                Players.PlayerRemoving:Connect(function(player)
+                    self:_removePlayer(player)
+                end)
+
+            self:_startUpdater()
+
+            for _, player in ipairs(Players:GetPlayers()) do
+                self:_createPlayer(player)
+            end
+
+            DoNotif("ESP: ACTIVE", 2)
+        else
+            self:_cleanup()
+            DoNotif("ESP: OFFLINE", 2)
+        end
+
+        return
+    end
+
+    local target = Utilities.findPlayer(argument)
+
+    if not target then
+        return DoNotif("Target not found", 3)
+    end
+
+    if self.State.ExplicitPlayers[target] then
+        self.State.ExplicitPlayers[target] = nil
+        self:_removePlayer(target)
+
+        DoNotif("ESP disabled for " .. target.DisplayName, 2)
+    else
+        self.State.ExplicitPlayers[target] = true
+
+        self:_createPlayer(target)
+        self:_startUpdater()
+
+        DoNotif("ESP enabled for " .. target.DisplayName, 2)
+    end
+end
+
+function ESP:SetColor(args)
+    local mode = args[1] and args[1]:lower()
+
+    if not mode then
+        return DoNotif(
+            "Usage: espcolor [team|distance|custom|outline]",
+            3
+        )
+    end
+
+    if mode == "team" or mode == "distance" then
+        self.Config.ColorMode = mode
+
+        DoNotif("ESP color mode: " .. mode:upper(), 2)
+
+    elseif mode == "custom" or mode == "outline" then
+        local r = tonumber(args[2])
+        local g = tonumber(args[3])
+        local b = tonumber(args[4])
+
+        if not (r and g and b) then
+            return DoNotif(
+                "Usage: espcolor " .. mode .. " <r> <g> <b>",
+                3
+            )
+        end
+
+        local color = Color3.fromRGB(
+            math.clamp(r, 0, 255),
+            math.clamp(g, 0, 255),
+            math.clamp(b, 0, 255)
+        )
+
+        if mode == "custom" then
+            self.Config.CustomFillColor = color
+            self.Config.ColorMode = "custom"
+        else
+            self.Config.CustomOutlineColor = color
+        end
+
+        DoNotif(
+            string.format(
+                "ESP %s color set: %d %d %d",
+                mode,
+                math.floor(r),
+                math.floor(g),
+                math.floor(b)
+            ),
+            2
+        )
+    else
+        return DoNotif(
+            "Unknown mode. Use team | distance | custom | outline",
+            3
+        )
+    end
+
+    self:_updateColors()
+end
+
+zukacmd({
+    Name = "newesp",
+    Aliases = {},
+    Description = "Toggles ESP for all players or a specific player. Usage: esp [player|all]",
+}, function(args)
+     Modules.NEW_ESP:Toggle(args[1])
+end)
+
+zukacmd({
+    Name = "espcolornew",
+    Aliases = {},
+    Description = "Change ESP colors. Modes: team | distance | custom <r> <g> <b> | outline <r> <g> <b>",
+}, function(args)
+     Modules.NEW_ESP:SetColor(args)
+end)
+
+
+
 Modules.SnapTP = {
 	State = {
 		SnapDelay = 0.1,
@@ -3280,7 +3919,7 @@ Modules.Fly = {
 		Gamepad = { Left = Vector3.zero, RightTrigger = 0, LeftTrigger = 0 },
 	},
 	Config = {
-		Speed = 50,
+		Speed = 80,
 		SprintMultiplier = 10.5,
 		Acceleration = 18,
 		Deceleration = 14,
@@ -3850,13 +4489,13 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if gameProcessed then
 		return
 	end
-	if input.KeyCode == Enum.KeyCode.T then
+	if input.KeyCode == Enum.KeyCode.O then
 		Fly:Toggle()
 	elseif input.KeyCode == Enum.KeyCode.U then
 		Fly:ToggleUI()
 	end
 end)
-zukacmd({ Name = "fly", Aliases = { "flight" }, Description = "Go whoosh" }, function()
+zukacmd({ Name = "fly", Aliases = { "flight" }, Description = "self explained" }, function()
 	Fly:Toggle()
 end)
 zukacmd({ Name = "flyspeed", Aliases = { "fs" }, Description = "Set fly speed. Usage: flyspeed <n>" }, function(args)
@@ -4604,7 +5243,7 @@ Modules.Fling = {
 	},
 	Config = {
 		Whitelist = { 20460194 },
-		FlingWaitTime = 3,
+		FlingWaitTime = 8,
 		Power = 9e7,
 	},
 	Services = {
@@ -7265,252 +7904,286 @@ Modules.AdvancedAirwalk = {
 		Connections = {},
 		GUIs = {},
 		IsTyping = false,
-		Increase = false,
-		Decrease = false,
 		Offset = 0,
 		LastValidRoot = nil,
 		SmoothOffset = 0,
 	},
 	Config = {
-		VerticalSpeed = 1.75,
 		SmoothSpeed = 0.15,
-		Keybinds = {
-			Increase = Enum.KeyCode.Space,
-			Decrease = Enum.KeyCode.LeftControl,
-		},
+		ToggleKey = Enum.KeyCode.N,
 		DisableOnDeath = false,
 		ShowPlatform = false,
+		PlatformSize = Vector3.new(8, 1.5, 8),
+		PlatformColor = Color3.fromRGB(100, 150, 255),
+		RespawnDelay = 0.5,
 	},
 	Services = {
 		RunService = game:GetService("RunService"),
 		UserInputService = game:GetService("UserInputService"),
 		Players = game:GetService("Players"),
 		Workspace = game:GetService("Workspace"),
-		CoreGui = game:GetService("CoreGui"),
 	},
 }
+
+function Modules.AdvancedAirwalk:_createPlatform()
+	if self.State.AirwalkPart and self.State.AirwalkPart.Parent then
+		return self.State.AirwalkPart
+	end
+
+	local part = Instance.new("Part")
+	part.Name = "Zuka_AirwalkPart"
+	part.Size = self.Config.PlatformSize
+	part.Transparency = self.Config.ShowPlatform and 0.7 or 1
+	part.Color = self.Config.PlatformColor
+	part.Material = Enum.Material.Neon
+	part.Anchored = true
+	part.CanCollide = true
+	part.CanQuery = false
+	part.CanTouch = false
+	part.Parent = self.Services.Workspace
+
+	self.State.AirwalkPart = part
+
+	return part
+end
+
+function Modules.AdvancedAirwalk:_destroyPlatform()
+	local part = self.State.AirwalkPart
+
+	if part then
+		part:Destroy()
+	end
+
+	self.State.AirwalkPart = nil
+end
+
+function Modules.AdvancedAirwalk:_disconnectConnections()
+	for key, connection in pairs(self.State.Connections) do
+		if connection then
+			connection:Disconnect()
+		end
+
+		self.State.Connections[key] = nil
+	end
+end
+
+function Modules.AdvancedAirwalk:_resetOffset()
+	self.State.Offset = 0
+	self.State.SmoothOffset = 0
+	self.State.LastValidRoot = nil
+end
+
 function Modules.AdvancedAirwalk:Disable()
 	if not self.State.IsEnabled then
 		return
 	end
+
+	self.State.IsEnabled = false
+
 	if self.State.RenderConnection then
 		self.State.RenderConnection:Disconnect()
 		self.State.RenderConnection = nil
 	end
-	if self.State.AirwalkPart and self.State.AirwalkPart.Parent then
-		self.State.AirwalkPart:Destroy()
-	end
-	self.State.AirwalkPart = nil
-	for key, conn in pairs(self.State.Connections) do
-		if conn then
-			conn:Disconnect()
-		end
-		self.State.Connections[key] = nil
-	end
+
+	self:_disconnectConnections()
+	self:_destroyPlatform()
+
 	for key, gui in pairs(self.State.GUIs) do
-		if gui and gui.Parent then
+		if gui then
 			gui:Destroy()
 		end
+
 		self.State.GUIs[key] = nil
 	end
-	self.State.IsEnabled = false
+
+	self:_resetOffset()
 	self.State.IsTyping = false
-	self.State.Increase = false
-	self.State.Decrease = false
-	self.State.Offset = 0
-	self.State.SmoothOffset = 0
-	self.State.LastValidRoot = nil
+
 	DoNotif("Advanced Airwalk: OFF", 2)
 end
+
 function Modules.AdvancedAirwalk:Enable()
 	if self.State.IsEnabled then
-		self:Disable()
+		return
 	end
+
 	self.State.IsEnabled = true
+
 	local localPlayer = self.Services.Players.LocalPlayer
 	local uis = self.Services.UserInputService
-	local isMobile = uis.TouchEnabled
-	DoNotif(isMobile and "Advanced Airwalk: ON" or "Advanced Airwalk: ON (Space & LCtrl)", 2)
-	local function createMobileButton(parent, text, position, callbackDown, callbackUp)
-		local button = Instance.new("TextButton")
-		button.Parent = parent
-		button.BackgroundColor3 = Color3.fromRGB(45, 45, 45)
-		button.Position = position
-		button.Size = UDim2.new(0.08, 0, 0.12, 0)
-		button.Font = Enum.Font.SourceSansBold
-		button.Text = text
-		button.TextColor3 = Color3.fromRGB(255, 255, 255)
-		button.TextScaled = true
-		Instance.new("UICorner", button).CornerRadius = UDim.new(0.2, 0)
-		local stroke = Instance.new("UIStroke", button)
-		stroke.Color = Color3.fromRGB(255, 255, 255)
-		stroke.Thickness = 1.5
-		button.MouseButton1Down:Connect(callbackDown)
-		button.MouseButton1Up:Connect(callbackUp)
-		button.TouchTap:Connect(callbackDown)
-		button.TouchEnded:Connect(callbackUp)
-		return button
-	end
-	if isMobile then
-		local mobileGui = Instance.new("ScreenGui", self.Services.CoreGui)
-		mobileGui.Name = "AdvancedAirwalkMobileControls"
-		mobileGui.ResetOnSpawn = false
-		self.State.GUIs.MobileControls = mobileGui
-		createMobileButton(mobileGui, "UP", UDim2.new(0.9, 0, 0.55, 0), function()
-			self.State.Increase = true
-		end, function()
-			self.State.Increase = false
-		end)
-		createMobileButton(mobileGui, "DOWN", UDim2.new(0.9, 0, 0.7, 0), function()
-			self.State.Decrease = true
-		end, function()
-			self.State.Decrease = false
-		end)
-	else
-		self.State.Connections.Focused = uis.TextBoxFocused:Connect(function()
-			self.State.IsTyping = true
-		end)
-		self.State.Connections.Released = uis.TextBoxFocusReleased:Connect(function()
-			self.State.IsTyping = false
-		end)
-		self.State.Connections.InputBegan = uis.InputBegan:Connect(function(input, gpe)
-			if gpe or self.State.IsTyping then
-				return
-			end
-			if input.KeyCode == self.Config.Keybinds.Increase then
-				self.State.Increase = true
-			end
-			if input.KeyCode == self.Config.Keybinds.Decrease then
-				self.State.Decrease = true
-			end
-		end)
-		self.State.Connections.InputEnded = uis.InputEnded:Connect(function(input)
-			if input.KeyCode == self.Config.Keybinds.Increase then
-				self.State.Increase = false
-			end
-			if input.KeyCode == self.Config.Keybinds.Decrease then
-				self.State.Decrease = false
-			end
-		end)
-	end
-	local awPart = Instance.new("Part")
-	awPart.Name = "Zuka_AirwalkPart"
-	awPart.Size = Vector3.new(8, 1.5, 8)
-	awPart.Transparency = self.Config.ShowPlatform and 0.7 or 1
-	awPart.Anchored = true
-	awPart.CanCollide = true
-	awPart.CanQuery = false
-	awPart.Parent = self.Services.Workspace
-	if self.Config.ShowPlatform then
-		awPart.Color = Color3.fromRGB(100, 150, 255)
-		awPart.Material = Enum.Material.Neon
-	end
-	self.State.AirwalkPart = awPart
-	if not self.Config.DisableOnDeath then
-		self.State.Connections.CharacterAdded = localPlayer.CharacterAdded:Connect(function(newChar)
-			task.wait(0.5)
-			self.State.Offset = 0
-			self.State.SmoothOffset = 0
-		end)
-	end
-	self.State.RenderConnection = self.Services.RunService.RenderStepped:Connect(function(deltaTime)
+
+	self:_resetOffset()
+	self:_createPlatform()
+
+	DoNotif("Advanced Airwalk: ON (N to toggle)", 2)
+
+	self.State.Connections.Focused = uis.TextBoxFocused:Connect(function()
+		self.State.IsTyping = true
+	end)
+
+	self.State.Connections.Released = uis.TextBoxFocusReleased:Connect(function()
+		self.State.IsTyping = false
+	end)
+
+	self.State.Connections.InputBegan = uis.InputBegan:Connect(function(input, gameProcessed)
+		if gameProcessed or self.State.IsTyping then
+			return
+		end
+
+		if uis:GetFocusedTextBox() then
+			return
+		end
+
+		if input.KeyCode == self.Config.ToggleKey then
+			self:Disable()
+		end
+	end)
+
+	self.State.Connections.CharacterAdded = localPlayer.CharacterAdded:Connect(function()
 		if not self.State.IsEnabled then
-			self:Disable()
 			return
 		end
-		if not (self.State.AirwalkPart and self.State.AirwalkPart.Parent) then
-			self:Disable()
+
+		self.State.LastValidRoot = nil
+		self.State.Offset = 0
+		self.State.SmoothOffset = 0
+
+		task.wait(self.Config.RespawnDelay)
+
+		if self.State.IsEnabled then
+			self:_createPlatform()
+		end
+	end)
+
+	self.State.Connections.CharacterRemoving = localPlayer.CharacterRemoving:Connect(function()
+		if self.State.AirwalkPart then
+			self.State.AirwalkPart.CanCollide = false
+		end
+
+		self.State.LastValidRoot = nil
+	end)
+
+	self.State.RenderConnection = self.Services.RunService.RenderStepped:Connect(function()
+		if not self.State.IsEnabled then
 			return
 		end
-		local success, char, root, hum = pcall(function()
-			local c = localPlayer.Character
-			return c, c and c:FindFirstChild("HumanoidRootPart"), c and c:FindFirstChildOfClass("Humanoid")
-		end)
-		if not (success and char and root and hum) then
-			if self.State.LastValidRoot then
-				self.State.AirwalkPart.CanCollide = false
-			else
-				if self.Config.DisableOnDeath then
-					self:Disable()
-				else
-					self.State.AirwalkPart.CanCollide = false
-				end
-			end
+
+		local part = self.State.AirwalkPart
+
+		if not part or not part.Parent then
+			self:_createPlatform()
+			part = self.State.AirwalkPart
+		end
+
+		local character = localPlayer.Character
+
+		if not character then
+			part.CanCollide = false
 			return
 		end
-		if hum.Health <= 0 then
+
+		local root = character:FindFirstChild("HumanoidRootPart")
+		local humanoid = character:FindFirstChildOfClass("Humanoid")
+
+		if not root or not humanoid then
+			part.CanCollide = false
+			return
+		end
+
+		if humanoid.Health <= 0 then
+			part.CanCollide = false
+
 			if self.Config.DisableOnDeath then
 				self:Disable()
-			else
-				self.State.AirwalkPart.CanCollide = false
 			end
+
 			return
 		end
-		self.State.AirwalkPart.CanCollide = true
+
+		part.CanCollide = true
 		self.State.LastValidRoot = root.Position
-		local hrpHalf = root.Size.Y * 0.5
-		local feetFromRoot
-		if hum.RigType == Enum.HumanoidRigType.R6 then
-			feetFromRoot = hrpHalf + (hum.HipHeight > 0 and hum.HipHeight or 2)
-		else
-			feetFromRoot = hrpHalf + (hum.HipHeight or 2)
-		end
-		local baseOffset = feetFromRoot + (self.State.AirwalkPart.Size.Y * 0.5)
-		local delta = 0
-		if self.State.Increase then
-			delta = -self.Config.VerticalSpeed
-		end
-		if self.State.Decrease then
-			delta = self.Config.VerticalSpeed
-		end
-		self.State.Offset = self.State.Offset + delta
-		self.State.SmoothOffset = self.State.SmoothOffset
-			+ (self.State.Offset - self.State.SmoothOffset) * self.Config.SmoothSpeed
-		local newY = root.Position.Y - baseOffset - self.State.SmoothOffset
-		self.State.AirwalkPart.CFrame = CFrame.new(root.Position.X, newY, root.Position.Z)
+
+		local rootHalf = root.Size.Y * 0.5
+		local feetFromRoot = rootHalf + humanoid.HipHeight
+		local platformHalf = part.Size.Y * 0.5
+
+		local baseOffset = feetFromRoot + platformHalf
+
+		local newY = root.Position.Y
+			- baseOffset
+			- self.State.SmoothOffset
+
+		part.CFrame = CFrame.new(
+			root.Position.X,
+			newY,
+			root.Position.Z
+		)
 	end)
 end
+
+function Modules.AdvancedAirwalk:Toggle()
+	if self.State.IsEnabled then
+		self:Disable()
+	else
+		self:Enable()
+	end
+end
+
+-- COMMANDS
+
 zukacmd({
 	Name = "airwalk",
 	Aliases = { "float", "aw" },
-	Description = "Toggles an advanced airwalk. Use Space/LCtrl or GUI to move.",
+	Description = "Toggles advanced airwalk. Press N to toggle.",
 }, function()
-	if Modules.AdvancedAirwalk.State.IsEnabled then
-		Modules.AdvancedAirwalk:Disable()
-	else
-		Modules.AdvancedAirwalk:Enable()
-	end
+	Modules.AdvancedAirwalk:Toggle()
 end)
+
 zukacmd({
 	Name = "unairwalk",
 	Aliases = { "unfloat", "unaw" },
-	Description = "Explicitly disables the advanced airwalk.",
+	Description = "Disables advanced airwalk.",
 }, function()
 	Modules.AdvancedAirwalk:Disable()
 end)
+
 zukacmd({
 	Name = "airwalkplatform",
 	Aliases = { "awplatform" },
 	Description = "Toggles visibility of the airwalk platform.",
 }, function()
-	Modules.AdvancedAirwalk.Config.ShowPlatform = not Modules.AdvancedAirwalk.Config.ShowPlatform
-	if Modules.AdvancedAirwalk.State.AirwalkPart then
-		local part = Modules.AdvancedAirwalk.State.AirwalkPart
-		part.Transparency = Modules.AdvancedAirwalk.Config.ShowPlatform and 0.7 or 1
-		if Modules.AdvancedAirwalk.Config.ShowPlatform then
-			part.Color = Color3.fromRGB(100, 150, 255)
+	local airwalk = Modules.AdvancedAirwalk
+
+	airwalk.Config.ShowPlatform = not airwalk.Config.ShowPlatform
+
+	local part = airwalk.State.AirwalkPart
+
+	if part then
+		part.Transparency = airwalk.Config.ShowPlatform and 0.7 or 1
+
+		if airwalk.Config.ShowPlatform then
+			part.Color = airwalk.Config.PlatformColor
 			part.Material = Enum.Material.Neon
 		end
 	end
-	DoNotif("Platform Visibility: " .. (Modules.AdvancedAirwalk.Config.ShowPlatform and "ON" or "OFF"), 2)
+
+	DoNotif(
+		"Platform Visibility: "
+			.. (airwalk.Config.ShowPlatform and "ON" or "OFF"),
+		2
+	)
 end)
+
 zukacmd({
 	Name = "airwalkreset",
 	Aliases = { "awreset" },
 	Description = "Resets airwalk offset to ground level.",
 }, function()
-	Modules.AdvancedAirwalk.State.Offset = 0
-	Modules.AdvancedAirwalk.State.SmoothOffset = 0
+	local airwalk = Modules.AdvancedAirwalk
+
+	airwalk.State.Offset = 0
+	airwalk.State.SmoothOffset = 0
+
 	DoNotif("Airwalk offset reset", 2)
 end)
 Modules.PathfinderFollow = {
